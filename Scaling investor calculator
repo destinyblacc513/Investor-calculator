@@ -1,0 +1,238 @@
+import React, { useEffect, useMemo, useState } from "react"; import { Card, CardHeader, CardContent, CardTitle } from "@/components/ui/card"; import { Button } from "@/components/ui/button"; import { Input } from "@/components/ui/input"; import { Label } from "@/components/ui/label"; import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"; import { Slider } from "@/components/ui/slider"; import { Switch } from "@/components/ui/switch"; import { ArrowRight, Plus, Trash2, Upload, Download } from "lucide-react";
+
+/**
+
+INVESTOR SCALING CALCULATOR – MVP
+
+What it does
+
+1. Enter a portfolio of small SFR/2–4 unit properties (value, loan balance, rent, expenses).
+
+
+
+2. See current equity, NOI, cash flow, DSCR, and portfolio yield metrics.
+
+
+
+3. Plan a scale-up: choose which assets to sell; model selling costs + taxes or 1031 exchange;
+
+
+
+set financing terms for the target acquisition and a target CAP rate;
+
+the tool estimates purchasing power and resulting cash flow for a larger multifamily.
+
+4. Compare BEFORE vs AFTER in real time. Export/Import scenarios via JSON.
+
+
+
+Notes: This is an MVP in a single file, using shadcn/ui + Tailwind. It persists to localStorage. */
+
+
+// ---------- Helpers ---------- const currency = (n:number) => (isFinite(n) ? n.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 0 }) : "–"); const pct = (n:number) => (isFinite(n) ? ${(n*100).toFixed(1)}% : "–");
+
+// Mortgage payment (standard fully-amortizing monthly) function pmt(annualRate:number, years:number, principal:number){ const r = annualRate/12; const n = years*12; if (r === 0) return principal / n; return (r * principal) / (1 - Math.pow(1 + r, -n)); }
+
+// ---------- Types ---------- type Property = { id: string; address: string; value: number;           // market value loanBalance: number;     // current principal grossRent: number;       // monthly opEx: number;            // monthly operating expenses (excl. mortgage) selectedForSale: boolean; }
+
+type Settings = { sellCostPct: number;       // e.g., 0.07 of sale price taxHitPct: number;         // effective tax on gains if NOT 1031 use1031: boolean;          // if true, ignore taxHitPct for selected sales acqLTV: number;            // leverage ratio for new acquisition (e.g., 0.7) acqRate: number;           // annual interest rate (e.g., 0.065) acqAmYears: number;        // amortization years (e.g., 30) targetCap: number;         // target CAP rate for new acquisition (NOI / Price) vacancyPct: number;        // assumed vacancy on new asset NOI }
+
+const defaultPortfolio: Property[] = [ { id: crypto.randomUUID(), address: "123 Maple St (SFH)", value: 220000, loanBalance: 120000, grossRent: 1800, opEx: 600, selectedForSale: true }, { id: crypto.randomUUID(), address: "10 Oak Ct (Duplex)", value: 320000, loanBalance: 200000, grossRent: 2800, opEx: 1000, selectedForSale: false }, ];
+
+const defaultSettings: Settings = { sellCostPct: 0.07, taxHitPct: 0.15, use1031: true, acqLTV: 0.70, acqRate: 0.065, acqAmYears: 30, targetCap: 0.075, vacancyPct: 0.06, };
+
+export default function InvestorScalingCalculator(){ const [portfolio, setPortfolio] = useState<Property[]>(() => { const saved = localStorage.getItem("isc_portfolio"); return saved ? JSON.parse(saved) : defaultPortfolio; }); const [settings, setSettings] = useState<Settings>(() => { const saved = localStorage.getItem("isc_settings"); return saved ? JSON.parse(saved) : defaultSettings; });
+
+useEffect(()=>{ localStorage.setItem("isc_portfolio", JSON.stringify(portfolio)); },[portfolio]); useEffect(()=>{ localStorage.setItem("isc_settings", JSON.stringify(settings)); },[settings]);
+
+// ---------- Portfolio metrics (BEFORE) ---------- const before = useMemo(()=>{ const equity = portfolio.reduce((s,p)=> s + Math.max(0, p.value - p.loanBalance), 0); const noiAnnual = portfolio.reduce((s,p)=> s + (p.grossRent - p.opEx)*12, 0); const debtServiceAnnual = portfolio.reduce((s,p)=>{ // Approximate existing mortgage payment w/ 30y amort at 5% if unknown; could expand later const assumedRate = 0.05; const assumedYears = 30; const bal = Math.max(0,p.loanBalance); return s + pmt(assumedRate, assumedYears, bal)*12; },0); const cashFlowAnnual = noiAnnual - debtServiceAnnual; const estValue = portfolio.reduce((s,p)=> s + p.value, 0); const capRate = estValue>0 ? (noiAnnual / estValue) : 0; const dscr = debtServiceAnnual>0 ? (noiAnnual / debtServiceAnnual) : Infinity; return { equity, noiAnnual, debtServiceAnnual, cashFlowAnnual, estValue, capRate, dscr }; },[portfolio]);
+
+// ---------- Sale proceeds (selected assets) ---------- const sale = useMemo(()=>{ const toSell = portfolio.filter(p=>p.selectedForSale); const gross = toSell.reduce((s,p)=> s + p.value, 0); const loans = toSell.reduce((s,p)=> s + p.loanBalance, 0); const closing = gross * settings.sellCostPct; const taxableBase = Math.max(0, gross - loans - closing); const taxes = settings.use1031 ? 0 : taxableBase * settings.taxHitPct; const netProceeds = Math.max(0, gross - loans - closing - taxes); return { toSellCount: toSell.length, gross, loans, closing, taxes, netProceeds }; },[portfolio, settings]);
+
+// ---------- Target acquisition (AFTER) ---------- const after = useMemo(()=>{ const equity = sale.netProceeds; // used as down payment if LTV allows const maxPriceFromLTV = equity>0 ? equity / (1 - settings.acqLTV) : 0;
+
+// If user targets a CAP rate, estimate NOI & CF
+const estNOI = maxPriceFromLTV * settings.targetCap * (1 - settings.vacancyPct);
+
+// Loan amount & debt service
+const loanAmt = maxPriceFromLTV * settings.acqLTV;
+const annualDebtService = pmt(settings.acqRate, settings.acqAmYears, loanAmt)*12;
+
+const cashFlowAnnual = estNOI - annualDebtService;
+const dscr = annualDebtService>0 ? estNOI / annualDebtService : Infinity;
+
+return { price:maxPriceFromLTV, loanAmt, estNOI, annualDebtService, cashFlowAnnual, dscr };
+
+},[sale, settings]);
+
+const delta = useMemo(()=>{ const cfBefore = before.cashFlowAnnual; const cfAfter = before.cashFlowAnnual - // remove CF from sold assets (approx by proportion of value) (()=>{ const soldValue = portfolio.filter(p=>p.selectedForSale).reduce((s,p)=> s+p.value, 0); const ratio = before.estValue>0 ? soldValue / before.estValue : 0; return cfBefore * ratio; })() + after.cashFlowAnnual; const change = cfAfter - cfBefore; return { cfBefore, cfAfter, change }; },[before, after, portfolio]);
+
+// ---------- UI actions ---------- const addRow = () => { setPortfolio(v=>[...v, { id: crypto.randomUUID(), address: "New property", value: 250000, loanBalance: 150000, grossRent: 1800, opEx: 600, selectedForSale: false }]); }; const removeRow = (id:string) => setPortfolio(v=> v.filter(p=>p.id!==id)); const updateRow = (id:string, field:keyof Property, val:any) => setPortfolio(v=> v.map(p=> p.id===id? {...p, [field]: val }: p));
+
+const exportJSON = () => { const blob = new Blob([JSON.stringify({ portfolio, settings }, null, 2)], { type: "application/json"}); const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = "investor-scaling-calculator.json"; a.click(); URL.revokeObjectURL(url); };
+
+const onImportFile = (e: React.ChangeEvent<HTMLInputElement>) => { const file = e.target.files?.[0]; if(!file) return; const reader = new FileReader(); reader.onload = () => { try{ const data = JSON.parse(String(reader.result)); if(data.portfolio) setPortfolio(data.portfolio); if(data.settings) setSettings(data.settings); }catch(err){ alert("Invalid file."); } }; reader.readAsText(file); };
+
+return ( <div className="p-6 max-w-6xl mx-auto space-y-6"> <header className="flex items-center justify-between"> <h1 className="text-2xl md:text-3xl font-bold">Investor Scaling Calculator (MVP)</h1> <div className="flex gap-2"> <Button onClick={exportJSON} variant="secondary" className="rounded-2xl"><Download className="w-4 h-4 mr-2"/>Export</Button> <Label htmlFor="isc-import" className="cursor-pointer flex items-center rounded-2xl border px-3 py-2 text-sm"><Upload className="w-4 h-4 mr-2"/>Import</Label> <input id="isc-import" type="file" accept="application/json" className="hidden" onChange={onImportFile} /> </div> </header>
+
+<Tabs defaultValue="portfolio" className="w-full">
+    <TabsList className="grid grid-cols-3 md:w-[640px]">
+      <TabsTrigger value="portfolio">Portfolio</TabsTrigger>
+      <TabsTrigger value="plan">Scale-Up Plan</TabsTrigger>
+      <TabsTrigger value="compare">Compare</TabsTrigger>
+    </TabsList>
+
+    {/* PORTFOLIO TAB */}
+    <TabsContent value="portfolio" className="space-y-4">
+      <Card className="rounded-2xl">
+        <CardHeader>
+          <CardTitle>Your Current Portfolio</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left border-b">
+                  <th className="py-2">Sell?</th>
+                  <th className="py-2">Address</th>
+                  <th className="py-2">Value</th>
+                  <th className="py-2">Loan Bal.</th>
+                  <th className="py-2">Monthly Rent</th>
+                  <th className="py-2">Monthly OpEx</th>
+                  <th className="py-2">Equity</th>
+                  <th className="py-2"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {portfolio.map((p)=>{
+                  const equity = Math.max(0, p.value - p.loanBalance);
+                  return (
+                    <tr key={p.id} className="border-b hover:bg-muted/30">
+                      <td className="py-2">
+                        <Switch checked={p.selectedForSale} onCheckedChange={(v)=>updateRow(p.id, "selectedForSale", v)} />
+                      </td>
+                      <td className="py-2 pr-2 min-w-[180px]">
+                        <Input value={p.address} onChange={e=>updateRow(p.id, "address", e.target.value)} />
+                      </td>
+                      <td className="py-2 pr-2"><Input type="number" value={p.value} onChange={e=>updateRow(p.id, "value", Number(e.target.value))} /></td>
+                      <td className="py-2 pr-2"><Input type="number" value={p.loanBalance} onChange={e=>updateRow(p.id, "loanBalance", Number(e.target.value))} /></td>
+                      <td className="py-2 pr-2"><Input type="number" value={p.grossRent} onChange={e=>updateRow(p.id, "grossRent", Number(e.target.value))} /></td>
+                      <td className="py-2 pr-2"><Input type="number" value={p.opEx} onChange={e=>updateRow(p.id, "opEx", Number(e.target.value))} /></td>
+                      <td className="py-2">{currency(equity)}</td>
+                      <td className="py-2 text-right"><Button variant="ghost" onClick={()=>removeRow(p.id)}><Trash2 className="w-4 h-4"/></Button></td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="mt-3">
+            <Button onClick={addRow} className="rounded-2xl"><Plus className="w-4 h-4 mr-2"/>Add Property</Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <div className="grid md:grid-cols-3 gap-4">
+        <Metric title="Total Equity" value={currency(before.equity)} />
+        <Metric title="Annual NOI (pre-debt)" value={currency(before.noiAnnual)} />
+        <Metric title="Est. Portfolio Value" value={currency(before.estValue)} />
+        <Metric title="Annual Debt Service (est.)" value={currency(before.debtServiceAnnual)} />
+        <Metric title="Annual Cash Flow (est.)" value={currency(before.cashFlowAnnual)} />
+        <Metric title="Portfolio CAP / DSCR" value={`${pct(before.capRate)} / ${before.dscr.toFixed(2)}x`} />
+      </div>
+    </TabsContent>
+
+    {/* PLAN TAB */}
+    <TabsContent value="plan" className="space-y-4">
+      <div className="grid md:grid-cols-2 gap-4">
+        <Card className="rounded-2xl">
+          <CardHeader><CardTitle>Sale Proceeds</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <Row label="Assets selected to sell" value={`${sale.toSellCount}`} />
+            <Row label="Gross sale price" value={currency(sale.gross)} />
+            <Row label="Loan payoff" value={currency(sale.loans)} />
+            <SliderField label={`Selling Costs (${pct(settings.sellCostPct)})`} min={0} max={0.12} step={0.005} value={settings.sellCostPct} onChange={(v)=>setSettings(s=>({...s, sellCostPct:v}))} />
+            <div className="flex items-center gap-2">
+              <Switch checked={settings.use1031} onCheckedChange={(v)=>setSettings(s=>({...s, use1031: v}))} />
+              <span className="text-sm">Use 1031 Exchange (ignore tax hit)</span>
+            </div>
+            {!settings.use1031 && (
+              <SliderField label={`Tax Hit on Gains (${pct(settings.taxHitPct)})`} min={0} max={0.30} step={0.01} value={settings.taxHitPct} onChange={(v)=>setSettings(s=>({...s, taxHitPct:v}))} />
+            )}
+            <Row label={<b>Net proceeds (equity available)</b>} value={<b>{currency(sale.netProceeds)}</b>} />
+          </CardContent>
+        </Card>
+
+        <Card className="rounded-2xl">
+          <CardHeader><CardTitle>Target Acquisition Assumptions</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <SliderField label={`Loan-to-Value (LTV) ${pct(settings.acqLTV)}`} min={0.5} max={0.85} step={0.01} value={settings.acqLTV} onChange={(v)=>setSettings(s=>({...s, acqLTV:v}))} />
+            <SliderField label={`Interest Rate ${pct(settings.acqRate)}`} min={0.03} max={0.10} step={0.001} value={settings.acqRate} onChange={(v)=>setSettings(s=>({...s, acqRate:v}))} />
+            <SliderField label={`Amortization (years) ${settings.acqAmYears}y`} min={15} max={35} step={1} value={settings.acqAmYears} onChange={(v)=>setSettings(s=>({...s, acqAmYears: Math.round(v)}))} />
+            <SliderField label={`Target CAP Rate ${pct(settings.targetCap)}`} min={0.05} max={0.12} step={0.001} value={settings.targetCap} onChange={(v)=>setSettings(s=>({...s, targetCap:v}))} />
+            <SliderField label={`Vacancy/Other Drag ${pct(settings.vacancyPct)}`} min={0} max={0.15} step={0.005} value={settings.vacancyPct} onChange={(v)=>setSettings(s=>({...s, vacancyPct:v}))} />
+            <div className="text-sm text-muted-foreground">Tip: Raise CAP rate if you hunt value-add or tertiary markets; lower CAP for prime locations.</div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card className="rounded-2xl">
+        <CardHeader><CardTitle>Estimated Buying Power & Performance</CardTitle></CardHeader>
+        <CardContent className="grid md:grid-cols-3 gap-4">
+          <Metric title="Max Purchase Price" value={currency(after.price)} />
+          <Metric title="Loan Amount" value={currency(after.loanAmt)} />
+          <Metric title="Annual NOI (est.)" value={currency(after.estNOI)} />
+          <Metric title="Annual Debt Service" value={currency(after.annualDebtService)} />
+          <Metric title="Annual Cash Flow (est.)" value={currency(after.cashFlowAnnual)} />
+          <Metric title="DSCR" value={`${after.dscr.toFixed(2)}x`} />
+        </CardContent>
+      </Card>
+
+    </TabsContent>
+
+    {/* COMPARE TAB */}
+    <TabsContent value="compare" className="space-y-4">
+      <Card className="rounded-2xl">
+        <CardHeader>
+          <CardTitle>Before vs After</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid md:grid-cols-3 gap-4">
+            <Metric title="CF Before" value={currency(delta.cfBefore)} />
+            <Metric title="CF After (est.)" value={currency(delta.cfAfter)} />
+            <Metric title="Δ Cash Flow" value={`${delta.change>=0?'+':''}${currency(delta.change)}`} />
+          </div>
+          <div className="mt-4 text-sm text-muted-foreground">
+            Assumes sold-asset cash flow is proportional to its share of portfolio value (MVP simplification).
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card className="rounded-2xl">
+        <CardHeader><CardTitle>Action Plan</CardTitle></CardHeader>
+        <CardContent className="space-y-2 text-sm">
+          <ol className="list-decimal pl-5 space-y-1">
+            <li>Toggle <b>Sell?</b> on properties you’d trade up from.</li>
+            <li>Dial in <b>Selling Costs</b> and <b>1031 vs Tax Hit</b>.</li>
+            <li>Set <b>LTV</b>, <b>Rate</b>, <b>Amortization</b>, and <b>Target CAP</b> for your buy box.</li>
+            <li>Review <b>Max Purchase Price</b> and <b>DSCR</b> to size the next acquisition.</li>
+            <li>Export your scenario, share with lenders/partners, and go hunt deals that beat the assumptions.</li>
+          </ol>
+        </CardContent>
+      </Card>
+    </TabsContent>
+  </Tabs>
+
+  <footer className="text-xs text-muted-foreground pt-2">
+    * Educational tool. Not financial, legal, or tax advice. Verify numbers with your CPA and lender.
+  </footer>
+</div>
+
+); }
+
+function Metric({title, value}:{title:string, value:React.ReactNode}){ return ( <Card className="rounded-2xl"> <CardHeader className="pb-2"><CardTitle className="text-base">{title}</CardTitle></CardHeader> <CardContent className="text-xl font-semibold">{value}</CardContent> </Card> ); }
+
+function Row({label, value}:{label:React.ReactNode, value:React.ReactNode}){ return ( <div className="flex items-center justify-between text-sm"> <div>{label}</div> <div className="font-medium">{value}</div> </div> ); }
+
+function SliderField({label, min, max, step, value, onChange}:{label:string, min:number, max:number, step:number, value:number, onChange:(v:number)=>void}){ return ( <div className="space-y-2"> <Label>{label}</Label> <div className="flex items-center gap-3"> <div className="min-w-[64px] text-sm tabular-nums">{(typeof value === 'number' && value<1 && value>0) ? pct(value) : (Number.isInteger(value) ? ${value} : value.toFixed(3))}</div> <Slider min={min} max={max} step={step} value={[value]} onValueChange={(arr)=>onChange(arr[0])} className="w-full" /> </div> </div> ); }
+
